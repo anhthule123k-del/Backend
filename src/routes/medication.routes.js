@@ -8,6 +8,7 @@ const { xacThucTaiKhoan } = require('../middleware/auth.middleware');
 
 const {
   verifyMedicationImages,
+  verifyMedicationGroup,
 } = require('../services/verifyMedication.service');
 const {
   guiThongBaoChoTaiKhoan,
@@ -38,6 +39,9 @@ function laBenhNhan(req) {
   return req.account?.VAI_TRO === 'BENH_NHAN';
 }
 
+function laNguoiThan(req) {
+  return req.account?.VAI_TRO === 'NGUOI_THAN';
+}
 // =====================================================
 // 2. KIỂM TRA QUYỀN TRUY CẬP HỒ SƠ
 // Chủ sở hữu hoặc người thân đang liên kết
@@ -123,6 +127,13 @@ function validateMedication(body) {
     body.soLuong == null || body.soLuong === ''
       ? null
       : Number(body.soLuong);
+  const tongSoVien =
+    body.tongSoVien == null || body.tongSoVien === ''
+      ? null
+      : Number(body.tongSoVien);
+  const nhomTonKhoId = body.nhomTonKhoId
+    ? String(body.nhomTonKhoId).trim()
+    : null;
 
   const mauThuoc = body.mauThuoc
     ? String(body.mauThuoc).trim()
@@ -138,6 +149,17 @@ function validateMedication(body) {
       : Number(body.lanMoiNgay);
 
   const gioUong = String(body.gioUong || '').slice(0, 5);
+  const ngayBatDau = String(body.ngayBatDau || '').trim();
+  const thuTrongTuan = body.thuTrongTuan == null
+    ? null
+    : body.thuTrongTuan;
+  const truocSauAn = String(body.truocSauAn || 'KHONG').toUpperCase();
+  const ghiChu = body.ghiChu ? String(body.ghiChu).trim() : null;
+  const nhomThuoc = body.nhomThuoc ? String(body.nhomThuoc).trim() : null;
+  const congDung = body.congDung ? String(body.congDung).trim() : null;
+  const chongChiDinh = body.chongChiDinh ? String(body.chongChiDinh).trim() : null;
+  const tacDungPhu = body.tacDungPhu ? String(body.tacDungPhu).trim() : null;
+  const luuY = body.luuY ? String(body.luuY).trim() : null;
 
   if (!Number.isSafeInteger(thongTinId) || thongTinId <= 0) {
     return {
@@ -166,6 +188,44 @@ function validateMedication(body) {
     };
   }
 
+  if (
+    tongSoVien !== null &&
+    (!Number.isInteger(tongSoVien) || tongSoVien < 0)
+  ) {
+    return { error: 'Tổng số viên phải là số nguyên không âm.' };
+  }
+
+  if (
+    nhomTonKhoId !== null &&
+    (nhomTonKhoId.length > 64 || !/^[a-zA-Z0-9-]+$/.test(nhomTonKhoId))
+  ) {
+    return { error: 'Mã nhóm tồn kho không hợp lệ.' };
+  }
+
+  const parsedStartDate = /^\d{4}-\d{2}-\d{2}$/.test(ngayBatDau)
+    ? new Date(`${ngayBatDau}T00:00:00Z`)
+    : null;
+  if (
+    !parsedStartDate ||
+    Number.isNaN(parsedStartDate.getTime()) ||
+    parsedStartDate.toISOString().slice(0, 10) !== ngayBatDau
+  ) {
+    return { error: 'Ngày bắt đầu phải theo định dạng YYYY-MM-DD.' };
+  }
+
+  if (
+    thuTrongTuan !== null &&
+    (!Array.isArray(thuTrongTuan) ||
+      thuTrongTuan.length === 0 ||
+      thuTrongTuan.some((day) => !Number.isInteger(day) || day < 0 || day > 6))
+  ) {
+    return { error: 'Vui lòng chọn ít nhất một ngày uống hợp lệ trong tuần.' };
+  }
+
+  if (!['TRUOC', 'SAU', 'KHONG'].includes(truocSauAn)) {
+    return { error: 'Thời điểm uống so với bữa ăn không hợp lệ.' };
+  }
+
   if (!timeRegex.test(gioUong)) {
     return {
       error: 'Giờ uống phải theo định dạng HH:mm, ví dụ 08:30.',
@@ -186,23 +246,41 @@ function validateMedication(body) {
       thongTinId,
       tenThuoc,
       soLuong,
+      tongSoVien,
+      nhomTonKhoId,
       mauThuoc,
       lieuDung,
       lanMoiNgay,
       gioUong,
+      ngayBatDau,
+      thuTrongTuan: thuTrongTuan ? [...new Set(thuTrongTuan)] : null,
+      truocSauAn,
+      ghiChu,
+      nhomThuoc,
+      congDung,
+      chongChiDinh,
+      tacDungPhu,
+      luuY,
     },
   };
 }
 
 // =====================================================
 // 6. THÊM THUỐC
-// Bệnh nhân và người thân đều được thêm thuốc
+// Chỉ người thân được quản lý thuốc
 // =====================================================
 
 router.post(
   '/',
   asyncHandler(async (req, res) => {
     const accountId = layTaiKhoanId(req);
+
+    if (!laNguoiThan(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ người thân được thêm thuốc.',
+      });
+    }
 
     if (!Number.isSafeInteger(accountId) || accountId <= 0) {
       return res.status(401).json({
@@ -224,10 +302,21 @@ router.post(
       thongTinId,
       tenThuoc,
       soLuong,
+      tongSoVien,
+      nhomTonKhoId,
       mauThuoc,
       lieuDung,
       lanMoiNgay,
       gioUong,
+      ngayBatDau,
+      thuTrongTuan,
+      truocSauAn,
+      ghiChu,
+      nhomThuoc,
+      congDung,
+      chongChiDinh,
+      tacDungPhu,
+      luuY,
     } = validation.value;
 
     const duocPhep = await coQuyenTruyCapHoSo(
@@ -248,20 +337,42 @@ router.post(
          THONGTIN_ID,
          TENTHUOC,
          SOLUONG,
+         TONG_SO_VIEN,
+         NHOM_TON_KHO_ID,
          MAUTHUOC,
          GIOUONG,
          LIEUDUNG,
-         LANMOINGAY
+         LANMOINGAY,
+         NGAY_BAT_DAU,
+         THU_TRONG_TUAN,
+         TRUOC_SAU_AN,
+         GHI_CHU,
+         NHOM_THUOC,
+         CONGDUNG,
+         CHONG_CHI_DINH,
+         TAC_DUNG_PHU,
+         LUU_Y
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         thongTinId,
         tenThuoc,
         soLuong,
+        tongSoVien,
+        nhomTonKhoId,
         mauThuoc,
         `${gioUong}:00`,
         lieuDung,
         lanMoiNgay,
+        ngayBatDau,
+        thuTrongTuan ? JSON.stringify(thuTrongTuan) : null,
+        truocSauAn,
+        ghiChu,
+        nhomThuoc,
+        congDung,
+        chongChiDinh,
+        tacDungPhu,
+        luuY,
       ],
     );
 
@@ -362,6 +473,13 @@ router.put(
     const accountId = layTaiKhoanId(req);
     const id = Number(req.params.id);
 
+    if (!laNguoiThan(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ người thân được quản lý ảnh mẫu thuốc.',
+      });
+    }
+
     const anhMauUrl = String(
       req.body?.anhMauUrl || '',
     ).trim();
@@ -447,6 +565,65 @@ router.put(
 // 9. ĐỐI CHIẾU ẢNH THUỐC
 // CHỈ TÀI KHOẢN BENH_NHAN ĐƯỢC SỬ DỤNG
 // =====================================================
+
+router.post(
+  '/ca/doi-chieu-anh',
+  upload.single('anhHienTai'),
+  asyncHandler(async (req, res) => {
+    const accountId = layTaiKhoanId(req);
+    if (!laBenhNhan(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ tài khoản bệnh nhân mới được đối chiếu ca thuốc.',
+      });
+    }
+
+    let medicationIds;
+    try {
+      medicationIds = JSON.parse(String(req.body?.thuocIds || '[]'));
+    } catch {
+      return res.status(400).json({ success: false, message: 'Danh sách thuốc không hợp lệ.' });
+    }
+    if (!Array.isArray(medicationIds) || !medicationIds.length || medicationIds.length > 20) {
+      return res.status(400).json({ success: false, message: 'Ca thuốc phải có từ 1 đến 20 loại thuốc.' });
+    }
+    const ids = [...new Set(medicationIds.map(Number))];
+    if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+      return res.status(400).json({ success: false, message: 'ID thuốc không hợp lệ.' });
+    }
+    if (!req.file || !['image/jpeg', 'image/png', 'image/webp'].includes(req.file.mimetype)) {
+      return res.status(400).json({ success: false, message: 'Vui lòng chụp ảnh ca thuốc định dạng JPEG, PNG hoặc WEBP.' });
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const [medications] = await pool.execute(
+      `SELECT ID, THONGTIN_ID, TENTHUOC, SOLUONG, ANH_MAU_URL
+       FROM DANHSACHTHUOC
+       WHERE ID IN (${placeholders}) AND HOATDONG = TRUE`,
+      ids,
+    );
+    if (medications.length !== ids.length) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy đủ thuốc trong ca.' });
+    }
+    const thongTinId = Number(medications[0].THONGTIN_ID);
+    if (
+      medications.some((medication) => Number(medication.THONGTIN_ID) !== thongTinId) ||
+      !(await laChuSoHuuHoSo(accountId, thongTinId))
+    ) {
+      return res.status(403).json({ success: false, message: 'Bạn không có quyền đối chiếu ca thuốc này.' });
+    }
+
+    const data = await verifyMedicationGroup(medications, {
+      buffer: req.file.buffer,
+      mimetype: req.file.mimetype,
+    });
+    return res.json({
+      success: true,
+      message: 'Đã hoàn thành đối chiếu ảnh cả ca.',
+      data,
+    });
+  }),
+);
 
 router.post(
   '/:id/doi-chieu-anh',
@@ -581,6 +758,13 @@ router.put(
     const accountId = layTaiKhoanId(req);
     const id = Number(req.params.id);
 
+    if (!laNguoiThan(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ người thân được sửa thông tin thuốc.',
+      });
+    }
+
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({
         success: false,
@@ -609,10 +793,22 @@ router.put(
     const {
       thongTinId,
       tenThuoc,
+      soLuong,
+      tongSoVien,
+      nhomTonKhoId,
       mauThuoc,
       lieuDung,
       lanMoiNgay,
       gioUong,
+      ngayBatDau,
+      thuTrongTuan,
+      truocSauAn,
+      ghiChu,
+      nhomThuoc,
+      congDung,
+      chongChiDinh,
+      tacDungPhu,
+      luuY,
     } = validation.value;
 
     // Không cho chuyển thuốc sang hồ sơ bệnh nhân khác
@@ -635,22 +831,45 @@ router.put(
       });
     }
 
-    // Không ghi đè SOLUONG để tránh mất dữ liệu số lượng cũ
     const [result] = await pool.execute(
       `UPDATE DANHSACHTHUOC
        SET TENTHUOC = ?,
+           SOLUONG = ?,
+           TONG_SO_VIEN = ?,
+           NHOM_TON_KHO_ID = ?,
            MAUTHUOC = ?,
            GIOUONG = ?,
            LIEUDUNG = ?,
-           LANMOINGAY = ?
+           LANMOINGAY = ?,
+           NGAY_BAT_DAU = ?,
+           THU_TRONG_TUAN = ?,
+           TRUOC_SAU_AN = ?,
+           GHI_CHU = ?,
+           NHOM_THUOC = ?,
+           CONGDUNG = ?,
+           CHONG_CHI_DINH = ?,
+           TAC_DUNG_PHU = ?,
+           LUU_Y = ?
        WHERE ID = ?
          AND THONGTIN_ID = ?`,
       [
         tenThuoc,
+        soLuong,
+        tongSoVien,
+        nhomTonKhoId,
         mauThuoc,
         `${gioUong}:00`,
         lieuDung,
         lanMoiNgay,
+        ngayBatDau,
+        thuTrongTuan ? JSON.stringify(thuTrongTuan) : null,
+        truocSauAn,
+        ghiChu,
+        nhomThuoc,
+        congDung,
+        chongChiDinh,
+        tacDungPhu,
+        luuY,
         id,
         thongTinId,
       ],
@@ -661,6 +880,67 @@ router.put(
         success: false,
         message: 'Không thể cập nhật thuốc.',
       });
+    }
+
+    if (nhomTonKhoId) {
+      await pool.execute(
+        `UPDATE DANHSACHTHUOC
+         SET TENTHUOC = ?,
+             SOLUONG = ?,
+             TONG_SO_VIEN = ?,
+             MAUTHUOC = ?,
+             LIEUDUNG = ?,
+             LANMOINGAY = ?,
+             NGAY_BAT_DAU = ?,
+             THU_TRONG_TUAN = ?,
+             TRUOC_SAU_AN = ?,
+             GHI_CHU = ?,
+             NHOM_THUOC = ?,
+             CONGDUNG = ?,
+             CHONG_CHI_DINH = ?,
+             TAC_DUNG_PHU = ?,
+             LUU_Y = ?
+         WHERE THONGTIN_ID = ?
+           AND NHOM_TON_KHO_ID = ?`,
+        [
+          tenThuoc,
+          soLuong,
+          tongSoVien,
+          mauThuoc,
+          lieuDung,
+          lanMoiNgay,
+          ngayBatDau,
+          thuTrongTuan ? JSON.stringify(thuTrongTuan) : null,
+          truocSauAn,
+          ghiChu,
+          nhomThuoc,
+          congDung,
+          chongChiDinh,
+          tacDungPhu,
+          luuY,
+          thongTinId,
+          nhomTonKhoId,
+        ],
+      );
+    }
+
+    if (laNguoiThan(req)) {
+      const [profileRows] = await pool.execute(
+        'SELECT CHU_SO_HUU_ID FROM THONGTIN WHERE ID = ? LIMIT 1',
+        [thongTinId],
+      );
+      if (profileRows[0]?.CHU_SO_HUU_ID) {
+        await guiThongBaoChoTaiKhoan({
+          taiKhoanNhanIds: [Number(profileRows[0].CHU_SO_HUU_ID)],
+          taiKhoanGuiId: accountId,
+          thongTinId,
+          loai: 'CAP_NHAT_THUOC',
+          tieuDe: '💊 Lịch uống thuốc đã được cập nhật',
+          noiDung: `${tenThuoc} đã được người thân cập nhật. Lịch nhắc sẽ đồng bộ trên điện thoại bệnh nhân.`,
+          mucDo: 'THONG_TIN',
+          pushData: { type: 'MEDICATION_SYNC', thongTinId },
+        });
+      }
     }
 
     const [rows] = await pool.execute(
@@ -687,6 +967,13 @@ router.delete(
   asyncHandler(async (req, res) => {
     const accountId = layTaiKhoanId(req);
     const id = Number(req.params.id);
+
+    if (!laNguoiThan(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ người thân được xóa thuốc.',
+      });
+    }
 
     if (!Number.isSafeInteger(id) || id <= 0) {
       return res.status(400).json({

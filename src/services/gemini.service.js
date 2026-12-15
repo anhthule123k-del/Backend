@@ -22,6 +22,8 @@ Mỗi thuốc cần các trường:
 - hoatChat
 - nongDo
 - lieuDung
+- tongSoLuong
+- donViTong
 - lanMoiNgay
 - truocSauAn
 - ghiChu
@@ -67,10 +69,32 @@ QUY TẮC LIỀU DÙNG:
 12. truocSauAn chỉ được TRUOC, SAU hoặc KHONG.
     KHONG sử dụng khi đơn không ghi rõ.
 
-13. Không trích xuất tổng số lượng thuốc cấp phát.
+13. tongSoLuong là tổng số lượng cấp phát của thuốc.
+     Chỉ trích xuất tổng số lượng nếu đơn ghi rõ số lượng cấp phát.
+     Ví dụ:
+     - "Số lượng: 30 viên" => tongSoLuong = 30
+     - "1 hộp x 10 vỉ x 10 viên" => tongSoLuong = 100
+     - "Cấp: 2 gói" => tongSoLuong = 2
+     - "Cấp: 1 chai" => tongSoLuong = 1
+     - "Cấp: 2 ống" => tongSoLuong = 2
+     - "60 ml" => tongSoLuong = 60
 
-14. ghiChu chỉ chứa thông tin ghi chú trên đơn
-    nếu có, không tự bổ sung.
+14. donViTong ghi đơn vị tương ứng của tongSoLuong:
+     Ví dụ "viên", "gói", "chai", "ống", "ml", "lọ", "tuýp", "túi", "vỉ", "hộp".
+     Nếu đơn ghi "ống" hoặc "chai", phải trả đúng "ống" hoặc "chai";
+     không được đổi sang "viên" nếu đơn không ghi viên.
+     Với dạng "hộp x vỉ x viên", donViTong nên trả "viên"
+     vì tongSoLuong đã quy đổi sang tổng số viên.
+     Nếu không đọc được tổng số lượng, trả cả tongSoLuong và donViTong là null.
+
+15. ghiChu chỉ chứa lời dặn hoặc ghi chú của bác sĩ đối với từng thuốc.
+    Chỉ trích xuất nội dung ghi chú thực tế đọc được trên đơn,
+    ví dụ "Uống sau ăn", "Tránh rượu bia", "Không nhai viên".
+
+16. ghiChu không được ghép hoạt chất, nồng độ, liều dùng,
+    số lần uống, trước/sau ăn, tổng số lượng hoặc thông tin tham khảo.
+
+17. Nếu đơn không có lời dặn hoặc ghi chú riêng cho thuốc, ghiChu = null.
 
 PHẦN 2: THÔNG TIN THAM KHẢO VỀ THUỐC
 
@@ -83,43 +107,43 @@ Các trường:
 
 QUY TẮC:
 
-15. Dựa vào tên thuốc, hoạt chất và nồng độ/hàm lượng
+18. Dựa vào tên thuốc, hoạt chất và nồng độ/hàm lượng
     đã nhận diện để cung cấp thông tin tham khảo.
 
-16. congDung:
+19. congDung:
     Mô tả ngắn gọn thuốc thường được sử dụng để làm gì.
     Không khẳng định thuốc có tác dụng điều trị một bệnh
     cụ thể của bệnh nhân nếu chưa có thông tin.
 
-17. nhomThuoc:
+20. nhomThuoc:
     Nêu nhóm dược lý nếu xác định được.
 
-18. tacDungPhu:
+21. tacDungPhu:
     Nêu một số tác dụng phụ thường gặp hoặc tác dụng phụ
     đáng lưu ý nếu xác định được.
     Không tự tạo ra tác dụng phụ.
 
-19. luuY:
+22. luuY:
     Nêu lưu ý sử dụng cơ bản, thận trọng hoặc cảnh báo
     quan trọng nếu xác định được.
     Không tự đưa ra liều điều trị.
     Không thay thế hướng dẫn của bác sĩ hoặc dược sĩ.
 
-20. Không được nhầm thuốc có tên gần giống nhau.
+23. Không được nhầm thuốc có tên gần giống nhau.
     Nếu không xác định được chính xác thuốc dựa trên
     tên, hoạt chất và hàm lượng, các trường thông tin
     tham khảo phải trả null.
 
-21. Không bịa thông tin khi không chắc chắn.
+24. Không bịa thông tin khi không chắc chắn.
     Nếu không xác định được, trả null.
 
-22. Thông tin tham khảo không được thay đổi,
+25. Thông tin tham khảo không được thay đổi,
     bổ sung hoặc suy đoán thông tin kê đơn.
 
-23. Nếu ảnh không phải đơn thuốc,
+26. Nếu ảnh không phải đơn thuốc,
     trả về mảng rỗng.
 
-24. Chỉ trả nội dung JSON.
+27. Chỉ trả nội dung JSON.
 `;
 
 const responseSchema = {
@@ -142,6 +166,14 @@ const responseSchema = {
         type: "STRING",
         nullable: true,
       },
+      tongSoLuong: {
+        type: "INTEGER",
+        nullable: true,
+      },
+      donViTong: {
+        type: "STRING",
+        nullable: true,
+      },
       lanMoiNgay: {
         type: "INTEGER",
         nullable: true,
@@ -149,6 +181,7 @@ const responseSchema = {
       truocSauAn: {
         type: "STRING",
         enum: ["TRUOC", "SAU", "KHONG"],
+        nullable: true,
       },
       ghiChu: {
         type: "STRING",
@@ -182,6 +215,8 @@ const responseSchema = {
       "hoatChat",
       "nongDo",
       "lieuDung",
+      "tongSoLuong",
+      "donViTong",
       "lanMoiNgay",
       "truocSauAn",
       "ghiChu",

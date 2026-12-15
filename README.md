@@ -24,6 +24,18 @@ Database được tạo tên `medication_app` với 3 bảng:
 
 `DSBAOCAO` lưu bản chụp tên/số lượng/màu/giờ uống. Vì vậy báo cáo cũ vẫn giữ đúng nội dung ngay cả khi thuốc bị sửa hoặc xóa.
 
+Nếu đang nâng cấp database đã tồn tại, chạy một lần:
+
+```text
+sql/migrations/2026_12_happycare_medication_upgrade.sql
+```
+
+Nếu API xác nhận ca thuốc báo thiếu cột `CAUTRALOI`, chạy migration bổ sung:
+
+```text
+sql/migrations/2026_12_dsbaocao_cautraloi.sql
+```
+
 ## 3. Cài và chạy backend
 
 ```bash
@@ -71,10 +83,17 @@ GET http://localhost:3000/api/health
   "thongTinId": 1,
   "tenThuoc": "Aspirin",
   "soLuong": 1,
+  "tongSoVien": 30,
   "mauThuoc": "Trắng",
-  "gioUong": "08:00"
+  "gioUong": "08:00",
+  "ngayBatDau": "2026-12-13",
+  "thuTrongTuan": [1, 2, 3, 4, 5, 6, 0],
+  "truocSauAn": "SAU",
+  "ghiChu": "Uống với nhiều nước"
 }
 ```
+
+`soLuong` là số viên mỗi lần uống; `tongSoVien` là tồn kho hiện tại. Ngày trong tuần dùng quy ước JavaScript: Chủ nhật `0`, thứ Hai `1`, ..., thứ Bảy `6`. `truocSauAn` nhận `TRUOC`, `SAU` hoặc `KHONG`.
 
 **GET `/api/thuoc?thongTinId=1`**
 
@@ -131,6 +150,33 @@ Giá trị hợp lệ:
 - `CHUA_UONG`
 - `DA_UONG`
 - `UONG_TRE`
+
+Đối chiếu một ảnh cho toàn bộ ca. Gửi multipart form gồm `anhHienTai` và `thuocIds` (mảng ID JSON):
+
+**POST `/api/thuoc/ca/doi-chieu-anh`**
+
+Ảnh mẫu từng thuốc là tùy chọn; khi thiếu ảnh mẫu, AI chỉ hỗ trợ đếm và mô tả ảnh hiện tại.
+
+Xác nhận đồng thời toàn bộ lịch uống của một ca (ảnh đã tải lên và câu trả lời trắc nghiệm):
+
+**POST `/api/bao-cao/ca/xac-nhan`**
+
+```json
+{
+  "thongTinId": 1,
+  "baoCaoIds": [10, 11],
+  "traLoi": "Đã uống đúng",
+  "anhXacNhanUrl": "https://example.com/confirmation.jpg"
+}
+```
+
+Chỉ câu trả lời `Đã uống đúng` mới cập nhật báo cáo và trừ tồn kho; hai lựa chọn còn lại chỉ được lưu câu trả lời. Xác nhận theo ca được thực hiện trong một transaction.
+
+Nếu không thể chụp ảnh, bệnh nhân có thể gọi **POST `/api/bao-cao/ca/nho-nguoi-than`** với `thongTinId` và `baoCaoIds`. Người thân liên kết duyệt qua **POST `/api/bao-cao/ca/nguoi-than-duyet`**.
+
+### Ghi log lỗi
+
+`POST /api/logs/client` nhận log frontend và lưu tại `logs/error.log`. Log xoay vòng khi vượt 5MB và lưu bản cũ tối đa 7 ngày. API giới hạn 60 yêu cầu/15 phút cho mỗi IP.
 
 ## 5. Kết nối từ Expo
 

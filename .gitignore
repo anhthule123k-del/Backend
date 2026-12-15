@@ -1,4 +1,3 @@
-@'
 node_modules/
 
 # Environment secrets
@@ -15,6 +14,7 @@ serviceAccountKey.json
 npm-debug.log*
 yarn-debug.log*
 *.log
+logs/
 
 # OS files
 .DS_Store
@@ -24,4 +24,3 @@ Thumbs.db
 *.tmp
 *.bak
 test-write.txt
-'@ | Set-Content Backend/medication-backend-starter/.gitignore

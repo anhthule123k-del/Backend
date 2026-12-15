@@ -12,6 +12,7 @@ const reportRoutes = require('./routes/report.routes');
 const donThuocRoutes = require('./routes/donthuoc.routes');
 const familyRoutes = require('./routes/family.routes');
 const alertRoutes = require('./routes/alert.routes');
+const logRoutes = require('./routes/log.routes');
 
 const notFound = require('./middleware/notFound');
 const errorHandler = require('./middleware/errorHandler');
@@ -41,6 +42,7 @@ app.use('/api/bao-cao', reportRoutes);
 app.use('/api/don-thuoc', donThuocRoutes);
 app.use('/api/nguoi-than', familyRoutes);
 app.use('/api/canh-bao', alertRoutes);
+app.use('/api/logs', logRoutes);
 
 // Xử lý lỗi
 app.use(notFound);

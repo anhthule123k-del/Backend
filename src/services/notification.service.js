@@ -1,4 +1,5 @@
 const pool = require("../config/db");
+const { logError } = require("./errorLogger");
 
 const EXPO_URL = "https://exp.host/--/api/v2/push/send";
 
@@ -21,9 +22,13 @@ async function guiExpoPush(messages) {
 
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
+        logError(new Error(`Expo Push HTTP ${response.status}: ${errText}`), null, {
+          source: "push",
+        });
         console.warn("Expo Push HTTP warning:", response.status, errText);
       }
     } catch (error) {
+      logError(error, null, { source: "push" });
       console.warn("Không thể gửi Expo Push (vẫn lưu DB):", error.message);
     }
   }
@@ -120,6 +125,7 @@ async function guiThongBaoChoTaiKhoan({
       await guiExpoPush(messages);
     }
   } catch (error) {
+    logError(error, null, { source: "push" });
     console.warn("Lỗi truy vấn/gửi push token:", error.message);
   }
 

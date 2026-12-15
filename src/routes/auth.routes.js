@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 
 const pool = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
+const { logError } = require('../services/errorLogger');
 
 const {
   sendOtpSms,
@@ -299,6 +300,7 @@ router.post(
           Math.ceil(OTP_TTL_SECONDS / 60)
         );
       } catch (error) {
+        logError(error, req, { source: 'otp' });
         console.error(
           'Lỗi gửi SMS OTP:',
           error.message
@@ -472,6 +474,7 @@ router.post(
     );
 
     if (!hopLe) {
+      logError(new Error('Mã OTP không chính xác.'), req, { source: 'otp' });
       await pool.execute(
         `
         UPDATE OTP_XACTHUC

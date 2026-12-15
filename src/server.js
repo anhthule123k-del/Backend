@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const app = require("./app");
 const pool = require("./config/db");
+const { logError } = require("./services/errorLogger");
 const {
   khoiDongCanhBaoThuocTre,
 } = require("./services/medicationLateAlert.service");
@@ -21,6 +22,7 @@ async function start() {
       khoiDongCanhBaoThuocTre();
     });
   } catch (error) {
+    logError(error, null, { source: "startup" });
     console.error("Không thể kết nối MySQL:", error.message);
     process.exit(1);
   }

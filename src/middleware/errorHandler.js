@@ -1,5 +1,8 @@
+const { logError } = require('../services/errorLogger');
+
 module.exports = function errorHandler(err, req, res, next) {
   console.error(err);
+  logError(err, req);
 
   if (err.code === 'ER_DUP_ENTRY') {
     return res.status(409).json({

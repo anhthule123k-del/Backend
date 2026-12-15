@@ -321,6 +321,88 @@ async function verifyMedicationImages(
   return data;
 }
 
+async function verifyMedicationGroup(medications, currentImage) {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error("Chưa cấu hình GEMINI_API_KEY.");
+  }
+  if (!Array.isArray(medications) || !medications.length || !currentImage?.buffer) {
+    throw new Error("Dữ liệu ca thuốc không hợp lệ.");
+  }
+
+  const parts = [{
+    text: `Đối chiếu ảnh duy nhất của một ca thuốc với các ảnh mẫu được cung cấp. Tổng số viên cần chuẩn bị là ${medications.reduce((sum, item) => sum + (Number(item.SOLUONG) || 1), 0)}. Đếm viên nhìn thấy trong ảnh hiện tại, so sánh hình dáng/màu sắc với từng ảnh mẫu nếu có. Một số thuốc có thể không có ảnh mẫu; khi đó chỉ báo cáo số viên và đặc điểm quan sát được. Không kết luận bệnh nhân đã uống thuốc, không xác định thuốc chỉ theo màu/hình và nêu rõ mọi điểm không chắc chắn. Chỉ trả JSON theo schema.` ,
+  }];
+  let totalSampleBytes = 0;
+  for (const medication of medications) {
+    parts.push({ text: `Thuốc: ${medication.TENTHUOC}; số viên cần uống: ${Number(medication.SOLUONG) || 1}.` });
+    if (medication.ANH_MAU_URL) {
+      const sample = await downloadSampleImage(medication.ANH_MAU_URL);
+      totalSampleBytes += sample.buffer.byteLength;
+      if (totalSampleBytes > 15 * 1024 * 1024) {
+        throw new Error("Tổng dung lượng ảnh mẫu của ca vượt quá giới hạn đối chiếu.");
+      }
+      parts.push({
+        text: `Ảnh mẫu cho ${medication.TENTHUOC}:`,
+      });
+      parts.push({
+        inline_data: {
+          mime_type: sample.mimetype,
+          data: sample.buffer.toString("base64"),
+        },
+      });
+    } else {
+      parts.push({ text: `Chưa có ảnh mẫu cho ${medication.TENTHUOC}.` });
+    }
+  }
+  parts.push({ text: "Ảnh hiện tại duy nhất của toàn bộ ca thuốc:" });
+  parts.push({
+    inline_data: {
+      mime_type: currentImage.mimetype,
+      data: currentImage.buffer.toString("base64"),
+    },
+  });
+
+  const result = await callGeminiWithRetry({
+    contents: [{ parts }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: "OBJECT",
+        properties: {
+          anhDuDieuKien: { type: "BOOLEAN" },
+          soVienQuanSat: { type: "INTEGER", nullable: true },
+          soVienDuKien: { type: "INTEGER" },
+          mucDoTuongDong: {
+            type: "STRING",
+            enum: ["CAO", "TRUNG_BINH", "THAP", "KHONG_XAC_DINH"],
+          },
+          nhanXet: { type: "STRING" },
+          canhBao: { type: "STRING", nullable: true },
+        },
+        required: [
+          "anhDuDieuKien",
+          "soVienQuanSat",
+          "soVienDuKien",
+          "mucDoTuongDong",
+          "nhanXet",
+          "canhBao",
+        ],
+      },
+      temperature: 0,
+    },
+  });
+  const responseText = result.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text || "")
+    .join("");
+  if (!responseText) throw new Error("Gemini không trả về kết quả.");
+  try {
+    return JSON.parse(responseText);
+  } catch {
+    throw new Error("JSON Gemini trả về không hợp lệ.");
+  }
+}
+
 module.exports = {
   verifyMedicationImages,
+  verifyMedicationGroup,
 };

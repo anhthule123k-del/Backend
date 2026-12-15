@@ -1,6 +1,7 @@
 
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
+const { logError } = require('../services/errorLogger');
 
 const VALID_ROLES = ['BENH_NHAN', 'NGUOI_THAN'];
 
@@ -125,12 +126,14 @@ async function xacThucTaiKhoan(req, res, next) {
       error.name === 'TokenExpiredError' ||
       error.name === 'JsonWebTokenError'
     ) {
+      logError(error, req, { source: 'auth' });
       return res.status(401).json({
         success: false,
         message: 'Phiên đăng nhập hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại.',
       });
     }
 
+    logError(error, req, { source: 'auth' });
     next(error);
   }
 }
