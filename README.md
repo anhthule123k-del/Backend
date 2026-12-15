@@ -1,220 +1,545 @@
-# Medication App Backend
+# HappyCare - Ứng dụng nhắc uống thuốc
 
-Backend Node.js + Express + MySQL cho ứng dụng React Native Expo nhắc uống thuốc.
+HappyCare là ứng dụng mobile được xây dựng bằng React Native và Expo để hỗ trợ bệnh nhân, người thân và người chăm sóc trong việc quản lý thuốc, lịch uống thuốc, tồn kho, cảnh báo và xác nhận uống thuốc.
 
-## 1. Chuẩn bị
+Repository gồm 2 phần:
 
-- Node.js 20 trở lên
-- MySQL 8.0.16 trở lên
-- Postman
+- `Fonend/Thuu/Thu`: ứng dụng Expo/React Native.
+- `Backend/medication-backend-starter`: API Node.js, Express và MySQL.
 
-## 2. Tạo database
+## 1. Chức năng chính
 
-Mở MySQL Workbench hoặc terminal MySQL, chạy toàn bộ file:
+### Quản lý tài khoản
 
-```text
-sql/schema.sql
-```
+- Đăng nhập bằng số điện thoại và mã OTP.
+- Bệnh nhân có thể đăng nhập nhanh bằng mã 6 số do người thân tạo.
+- Hỗ trợ 2 vai trò: bệnh nhân và người thân.
+- Chọn hoặc tạo hồ sơ bệnh nhân.
+- Lưu phiên đăng nhập trên thiết bị bằng AsyncStorage.
 
-Database được tạo tên `medication_app` với 3 bảng:
+### Quản lý thuốc
 
-- `THONGTIN`: hồ sơ người dùng
-- `DANHSACHTHUOC`: danh sách thuốc hiện tại
-- `DSBAOCAO`: bản ghi lịch sử theo ngày và trạng thái
+- Thêm, xem, sửa và vô hiệu hóa thuốc.
+- Nhập tên thuốc, liều dùng, số lượng uống, giờ uống và ngày bắt đầu.
+- Chọn các ngày trong tuần cần uống.
+- Chọn trước ăn, sau ăn hoặc không liên quan đến bữa ăn.
+- Lưu ghi chú của bác sĩ và thông tin tham khảo về thuốc.
+- Theo dõi tồn kho theo số lượng hoặc đơn vị thực tế: viên, gói, chai, ống, ml, lọ, tuýp, túi, vỉ hoặc hộp.
 
-`DSBAOCAO` lưu bản chụp tên/số lượng/màu/giờ uống. Vì vậy báo cáo cũ vẫn giữ đúng nội dung ngay cả khi thuốc bị sửa hoặc xóa.
+### Quét đơn thuốc bằng AI
 
-Nếu đang nâng cấp database đã tồn tại, chạy một lần:
+- Chụp đơn thuốc bằng camera hoặc chọn ảnh từ thư viện.
+- Gửi ảnh đến API backend để OCR bằng Gemini.
+- Tự nhận diện:
+  - Tên thuốc.
+  - Hoạt chất và nồng độ.
+  - Liều dùng mỗi lần.
+  - Số lần uống trong ngày.
+  - Giờ uống được ghi trên đơn.
+  - Trước/sau ăn.
+  - Tổng số lượng cấp phát.
+  - Đơn vị tồn kho.
+  - Ghi chú/lời dặn của bác sĩ.
+- Người dùng phải kiểm tra lại kết quả OCR trước khi lưu.
 
-```text
-sql/migrations/2026_12_happycare_medication_upgrade.sql
-```
+### Lịch uống và xác nhận
 
-Nếu API xác nhận ca thuốc báo thiếu cột `CAUTRALOI`, chạy migration bổ sung:
+- Tạo báo cáo uống thuốc theo ngày.
+- Hiển thị lịch uống trên màn hình trang chủ.
+- Xác nhận đã uống đúng, chưa uống hoặc không chắc.
+- Có thể xác nhận theo từng ca hoặc cả ca cùng lúc.
+- Trừ tồn kho khi xác nhận đã uống đúng.
+- Cảnh báo khi gần hết hoặc đã hết thuốc.
 
-```text
-sql/migrations/2026_12_dsbaocao_cautraloi.sql
-```
+### Đối chiếu ảnh thuốc
 
-## 3. Cài và chạy backend
+- Chụp ảnh thuốc trước khi uống.
+- Đối chiếu số lượng với lịch uống.
+- Hỗ trợ đính kèm ảnh xác nhận.
+- Khi thuốc chưa có ảnh mẫu, ứng dụng vẫn hỗ trợ mô tả và đếm thuốc trong ảnh hiện tại.
 
-```bash
-npm install
-cp .env.example .env
-```
+### Người thân
 
-Sửa mật khẩu MySQL trong `.env`, sau đó:
+- Tạo liên kết và mã cho bệnh nhân.
+- Theo dõi danh sách người cần chăm sóc.
+- Thêm hoặc cập nhật thuốc cho bệnh nhân.
+- Nhận thông báo liên quan đến lịch uống và liên kết hồ sơ.
+- Xem và phản hồi các cảnh báo.
 
-```bash
-npm run dev
-```
+### Cảnh báo và thông báo
 
-Kiểm tra:
-
-```text
-GET http://localhost:3000/api/health
-```
-
-## 4. API
-
-### Thông tin cá nhân
-
-**POST `/api/thong-tin`**
-
-```json
-{
-  "hoTen": "Anh Thư",
-  "email": "example@gmail.com",
-  "soDienThoai": "0123456789",
-  "anhDaiDienUrl": "https://example.com/avatar.jpg"
-}
-```
-
-**GET `/api/thong-tin/1`**
-
-**PUT `/api/thong-tin/1`** dùng body giống POST.
-
-### Danh sách thuốc
-
-**POST `/api/thuoc`**
-
-```json
-{
-  "thongTinId": 1,
-  "tenThuoc": "Aspirin",
-  "soLuong": 1,
-  "tongSoVien": 30,
-  "mauThuoc": "Trắng",
-  "gioUong": "08:00",
-  "ngayBatDau": "2026-12-13",
-  "thuTrongTuan": [1, 2, 3, 4, 5, 6, 0],
-  "truocSauAn": "SAU",
-  "ghiChu": "Uống với nhiều nước"
-}
-```
-
-`soLuong` là số viên mỗi lần uống; `tongSoVien` là tồn kho hiện tại. Ngày trong tuần dùng quy ước JavaScript: Chủ nhật `0`, thứ Hai `1`, ..., thứ Bảy `6`. `truocSauAn` nhận `TRUOC`, `SAU` hoặc `KHONG`.
-
-**GET `/api/thuoc?thongTinId=1`**
-
-**GET `/api/thuoc/1`**
-
-**PUT `/api/thuoc/1`** dùng body giống POST.
-
-**DELETE `/api/thuoc/1`**
-
-### Báo cáo
-
-Tạo một dòng báo cáo cho một thuốc:
-
-**POST `/api/bao-cao`**
-
-```json
-{
-  "thongTinId": 1,
-  "thuocId": 1,
-  "ngayUong": "2026-08-04"
-}
-```
-
-Tạo báo cáo của toàn bộ thuốc đang hoạt động trong một ngày:
-
-**POST `/api/bao-cao/tao-theo-ngay`**
-
-```json
-{
-  "thongTinId": 1,
-  "ngayUong": "2026-08-04"
-}
-```
-
-Lấy báo cáo:
-
-```text
-GET /api/bao-cao?thongTinId=1
-GET /api/bao-cao?thongTinId=1&tuNgay=2026-08-01&denNgay=2026-08-31
-```
-
-Cập nhật trạng thái:
-
-**PATCH `/api/bao-cao/1/trang-thai`**
-
-```json
-{
-  "trangThai": "DA_UONG"
-}
-```
-
-Giá trị hợp lệ:
-
-- `CHUA_UONG`
-- `DA_UONG`
-- `UONG_TRE`
-
-Đối chiếu một ảnh cho toàn bộ ca. Gửi multipart form gồm `anhHienTai` và `thuocIds` (mảng ID JSON):
-
-**POST `/api/thuoc/ca/doi-chieu-anh`**
-
-Ảnh mẫu từng thuốc là tùy chọn; khi thiếu ảnh mẫu, AI chỉ hỗ trợ đếm và mô tả ảnh hiện tại.
-
-Xác nhận đồng thời toàn bộ lịch uống của một ca (ảnh đã tải lên và câu trả lời trắc nghiệm):
-
-**POST `/api/bao-cao/ca/xac-nhan`**
-
-```json
-{
-  "thongTinId": 1,
-  "baoCaoIds": [10, 11],
-  "traLoi": "Đã uống đúng",
-  "anhXacNhanUrl": "https://example.com/confirmation.jpg"
-}
-```
-
-Chỉ câu trả lời `Đã uống đúng` mới cập nhật báo cáo và trừ tồn kho; hai lựa chọn còn lại chỉ được lưu câu trả lời. Xác nhận theo ca được thực hiện trong một transaction.
-
-Nếu không thể chụp ảnh, bệnh nhân có thể gọi **POST `/api/bao-cao/ca/nho-nguoi-than`** với `thongTinId` và `baoCaoIds`. Người thân liên kết duyệt qua **POST `/api/bao-cao/ca/nguoi-than-duyet`**.
+- Nhắc uống thuốc theo giờ bằng thông báo local hoặc Expo push notification.
+- Cảnh báo bệnh nhân uống trễ.
+- Cảnh báo gần hết hoặc hết thuốc.
+- Gửi SOS và tìm người thân khẩn cấp.
+- Có thể đọc hướng dẫn bằng âm thanh nội bộ của ứng dụng.
 
 ### Ghi log lỗi
 
-`POST /api/logs/client` nhận log frontend và lưu tại `logs/error.log`. Log xoay vòng khi vượt 5MB và lưu bản cũ tối đa 7 ngày. API giới hạn 60 yêu cầu/15 phút cho mỗi IP.
+- Ghi log lỗi backend vào file `error.log`.
+- Hàng đợi log lỗi frontend được lưu trong AsyncStorage.
+- Tự đồng bộ log frontend sang backend khi có kết nối.
 
-## 5. Kết nối từ Expo
+## 2. Công nghệ sử dụng
 
-Không dùng `localhost` trên điện thoại thật. Dùng IP LAN của máy chạy backend, ví dụ:
+### Frontend
 
-```ts
-const API_BASE_URL = 'http://192.168.1.10:3000/api';
+- Expo SDK 58
+- React Native 0.88
+- React 19
+- Expo Router
+- TypeScript
+- AsyncStorage
+- Expo Camera
+- Expo Image Picker
+- Expo Notifications
+- Expo Speech
+- Expo FileSystem
+- Expo Clipboard
+- Expo Vector Icons
+
+### Backend
+
+- Node.js
+- Express 5
+- MySQL 8
+- MySQL2
+- JWT
+- Multer
+- Helmet
+- Morgan
+- CORS
+- Express Rate Limit
+- Google Gemini API
+
+## 3. Yêu cầu môi trường
+
+### Máy phát triển
+
+- Windows 10/11 hoặc hệ điều hành tương thích Expo.
+- Node.js 20 trở lên.
+- npm 10 trở lên.
+- Git.
+- Android Studio hoặc thiết bị Android thật để test.
+- MySQL 8.0.16 trở lên.
+- API key Gemini nếu dùng tính năng quét đơn thuốc.
+
+### Thiết bị test
+
+- Máy phát triển và điện thoại phải truy cập được cùng mạng LAN.
+- Đối với Android Emulator, backend có thể dùng địa chỉ `10.0.2.2`.
+- Đối với điện thoại thật, Expo Go và backend phải dùng IP LAN của máy.
+- Expo Notification và một số API native không hoạt động đầy đủ trên web.
+
+## 4. Cấu trúc thư mục
+
+```text
+DANCKH/
+├── Fonend/Thuu/Thu/
+│   ├── app/
+│   │   ├── (tabs)/              # Các màn hình chính trong thanh tab
+│   │   ├── _layout.tsx          # Root layout và AuthProvider
+│   │   ├── index.tsx            # Điểm vào ứng dụng
+│   │   ├── login.tsx            # Đăng nhập
+│   │   ├── verify-otp.tsx       # Xác thực OTP
+│   │   └── chon-benh-nhan.tsx   # Chọn hồ sơ bệnh nhân
+│   ├── components/
+│   │   ├── ErrorBoundary.tsx
+│   │   └── happycare-logo.tsx
+│   ├── services/
+│   │   ├── api.ts               # Gọi API và đồng bộ log lỗi
+│   │   ├── auth.tsx             # Phiên đăng nhập và vai trò
+│   │   ├── notifications.ts     # Nhắc thuốc và push nội bộ
+│   │   ├── registerPushNotifications.ts
+│   │   ├── speech.ts            # Phát âm/đọc hướng dẫn
+│   │   └── thoiGianUong.ts      # Giờ uống mặc định
+│   ├── assets/
+│   └── package.json
+│
+└── Backend/medication-backend-starter/
+    ├── sql/
+    │   ├── schema.sql
+    │   └── migrations/
+    ├── src/
+    │   ├── routes/
+    │   ├── services/
+    │   ├── middleware/
+    │   ├── config/
+    │   └── server.js
+    ├── logs/
+    ├── .env
+    ├── .env.example
+    └── package.json
 ```
 
-Android Emulator thường dùng:
+## 5. Cài đặt database
 
-```ts
-const API_BASE_URL = 'http://10.0.2.2:3000/api';
+Từ thư mục backend:
+
+```powershell
+cd C:\Users\pc\DANCKH-day-du\DANCKH\Backend\medication-backend-starter
 ```
 
-Ví dụ thêm thuốc:
+Tạo database và các bảng mới bằng MySQL Workbench hoặc terminal:
 
-```ts
-await fetch(`${API_BASE_URL}/thuoc`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    thongTinId: 1,
-    tenThuoc,
-    soLuong: Number(soLuong),
-    mauThuoc: mauSac,
-    gioUong: gioUong.toLocaleTimeString('vi-VN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }),
-  }),
-});
+```sql
+SOURCE C:/Users/pc/DANCKH-day-du/DANCKH/Backend/medication-backend-starter/sql/schema.sql;
 ```
 
-## 6. Lưu ý kỹ thuật
+Nếu database đã tồn tại nhưng chưa có cột mới, chạy migration:
 
-- Số điện thoại dùng `VARCHAR(10)`, không dùng kiểu số, để không mất số `0` đầu.
-- Giờ uống dùng `TIME`, không lưu chuỗi tùy ý.
-- URL ảnh chỉ là đường dẫn. Upload file ảnh cần một dịch vụ lưu file riêng.
-- Backend hiện chưa có đăng nhập/JWT. Chỉ nên dùng cho prototype hoặc mạng nội bộ trước khi bổ sung xác thực.
+```sql
+SOURCE C:/Users/pc/DANCKH-day-du/DANCKH/Backend/medication-backend-starter/sql/migrations/2026_12_happycare_medication_upgrade.sql;
+```
+
+Migration bổ sung các trường cần thiết cho:
+
+- Tồn kho hiện tại.
+- Nhóm tồn kho.
+- Ngày bắt đầu uống.
+- Thứ trong tuần.
+- Trước/sau ăn.
+- Ghi chú.
+- Nhóm thuốc.
+- Chống chỉ định.
+- Tác dụng phụ.
+- Lưu ý.
+
+## 6. Cấu hình backend
+
+Tại thư mục backend:
+
+```powershell
+Copy-Item .env.example .env
+npm install
+```
+
+Ví dụ nội dung `.env`:
+
+```env
+PORT=3000
+
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_USER=root
+DB_PASSWORD=mat_khau_mysql
+DB_NAME=medication_app
+
+OTP_SECRET=chuoi_bi_mat_rieng_dai_va_ngau_nhien
+OTP_TTL_SECONDS=300
+OTP_RESEND_SECONDS=60
+SMS_PROVIDER=console
+
+JWT_SECRET=chuoi_bi_mat_jwt_rieng
+JWT_EXPIRES_IN=7d
+
+GEMINI_API_KEY=api_key_gemini
+GEMINI_MODEL=gemini-3.5-flash-lite
+
+ESMS_API_KEY=
+ESMS_SECRET_KEY=
+ESMS_SMS_TYPE=8
+ESMS_BRANDNAME=
+
+TWILIO_ACCOUNT_SID=
+TWILIO_AUTH_TOKEN=
+TWILIO_FROM=
+TWILIO_MESSAGING_SERVICE_SID=
+```
+
+Các lưu ý:
+
+- Không commit file `.env` hoặc key Gemini/JWT thật lên Git.
+- `SMS_PROVIDER=console` chỉ in mã OTP ra terminal để phát triển.
+- `esms` hoặc `twilio` cần cấu hình thông tin nhà cung cấp tương ứng.
+- Đổi `JWT_SECRET` và `OTP_SECRET` trước khi triển khai.
+
+Chạy backend:
+
+```powershell
+npm run dev
+```
+
+Hoặc chạy bằng Node:
+
+```powershell
+npm start
+```
+
+Kiểm tra API:
+
+```text
+http://localhost:3000/api/health
+```
+
+Kiểm tra cú pháp backend:
+
+```powershell
+npm run check
+```
+
+## 7. Cài đặt và chạy frontend
+
+Tại thư mục frontend:
+
+```powershell
+cd C:\Users\pc\DANCKH-day-du\DANCKH\Fonend\Thuu\Thu
+npm install
+```
+
+Chạy Expo:
+
+```powershell
+npm start
+```
+
+Các tùy chọn chạy:
+
+```text
+a  - Android
+w  - Web
+r  - Reload app
+```
+
+Chạy Android bằng script Expo:
+
+```powershell
+npx expo start --android
+```
+
+Chạy kiểm tra lint:
+
+```powershell
+npm run lint
+```
+
+## 8. Cấu hình địa chỉ API
+
+Frontend tự tìm địa chỉ API trong `services/api.ts`.
+
+Ưu tiên lấy `EXPO_PUBLIC_API_URL`:
+
+```env
+EXPO_PUBLIC_API_URL=http://192.168.1.33:3000/api
+```
+
+Ví dụ khi chạy điện thoại thật:
+
+```text
+http://192.168.1.33:3000/api
+```
+
+Lấy địa chỉ IP LAN trên Windows:
+
+```powershell
+ipconfig
+```
+
+Dùng dòng IPv4 trong mục adapter Wi-Fi hoặc Ethernet.
+
+Trường hợp Android Emulator:
+
+```text
+http://10.0.2.2:3000/api
+```
+
+Không dùng `localhost` khi chạy trên điện thoại thật hoặc emulator.
+
+## 9. Luồng sử dụng cơ bản
+
+### Bệnh nhân
+
+1. Mở ứng dụng.
+2. Chọn vai trò Bệnh nhân.
+3. Đăng nhập bằng mã 6 số hoặc OTP.
+4. Chọn hồ sơ bệnh nhân.
+5. Xem lịch uống thuốc trên trang chủ.
+6. Xác nhận trạng thái uống thuốc.
+7. Nhận cảnh báo khi có thuốc trễ hoặc tồn kho thấp.
+
+### Người thân
+
+1. Chọn vai trò Người thân.
+2. Đăng nhập bằng số điện thoại và OTP.
+3. Tạo hoặc chọn hồ sơ người bệnh.
+4. Thêm thuốc thủ công hoặc quét đơn thuốc.
+5. Kiểm tra liều dùng, giờ uống, đơn vị và tổng số lượng.
+6. Lưu thuốc.
+7. Theo dõi lịch uống, báo cáo và cảnh báo.
+
+## 10. Quét đơn thuốc
+
+Khi quét đơn, backend nhận ảnh dưới dạng Base64 và gửi cho Gemini OCR.
+
+API liên quan:
+
+```text
+POST /api/don-thuoc/quet
+```
+
+Quy tắc xử lý:
+
+- `lieuDung`: liều mỗi lần uống.
+- `lanMoiNgay`: số lần uống trong một ngày.
+- `tongSoLuong`: tổng số lượng cấp phát.
+- `donViTong`: đơn vị của tổng số lượng.
+- `ghiChu`: chỉ chứa lời dặn hoặc ghi chú của bác sĩ.
+- Không suy đoán liều dùng nếu đơn không ghi rõ.
+- Người dùng luôn phải kiểm tra lại kết quả trước khi lưu.
+
+Giới hạn ảnh:
+
+- Định dạng hỗ trợ: JPEG, PNG và WebP.
+- Độ dài Base64 tối đa: 8 MB.
+
+## 11. API chính
+
+Một số nhóm API của hệ thống:
+
+| Nhóm | Đường dẫn |
+|---|---|
+| Đăng nhập/OTP | `/api/auth/*` |
+| Hồ sơ | `/api/thong-tin/*` |
+| Tài khoản | `/api/tai-khoan/*` |
+| Quản lý thuốc | `/api/thuoc/*` |
+| Đơn thuốc/OCR | `/api/don-thuoc/*` |
+| Báo cáo uống thuốc | `/api/bao-cao/*` |
+| Người thân/liên kết | `/api/nguoi-than/*` |
+| Cảnh báo | `/api/canh-bao/*` |
+| Log lỗi frontend | `/api/logs/client` |
+| Kiểm tra server | `/api/health` |
+
+Địa chỉ đầy đủ có dạng:
+
+```text
+http://<IP_LAN>:3000/api/<đường-dẫn>
+```
+
+## 12. Lưu trữ và log
+
+### Log backend
+
+Log lỗi backend được lưu tại:
+
+```text
+Backend/medication-backend-starter/logs/error.log
+```
+
+- Tự xoay file khi đạt 5 MB.
+- Tự xoay file khi log quá 7 ngày.
+- File cũ được đặt tên `error.log.<timestamp>`.
+
+### Log frontend
+
+Frontend lưu hàng đợi lỗi trong AsyncStorage với tối đa 20 bản ghi. Khi backend khởi động lại hoặc thiết bị có mạng, app thử đồng bộ log frontend sang API.
+
+## 13. Xử lý lỗi thường gặp
+
+### Không kết nối được backend
+
+- Kiểm tra backend đã chạy chưa.
+- Kiểm tra IP trong `EXPO_PUBLIC_API_URL`.
+- Kiểm tra máy và điện thoại cùng mạng LAN.
+- Tắt tạm firewall hoặc cho phép cổng `3000`.
+- Android Emulator dùng `10.0.2.2`.
+
+### Unknown column trong MySQL
+
+Chạy migration:
+
+```sql
+SOURCE C:/Users/pc/DANCKH-day-du/DANCKH/Backend/medication-backend-starter/sql/migrations/2026_12_happycare_medication_upgrade.sql;
+```
+
+Sau đó khởi động lại backend.
+
+### Không nhận diện được đơn thuốc
+
+- Kiểm tra `GEMINI_API_KEY`.
+- Kiểm tra ảnh rõ nét, không bị mờ hoặc cắt mất nội dung.
+- Đảm bảo ảnh là đơn thuốc hỗ trợ JPEG, PNG hoặc WebP.
+- Kiểm tra dung lượng ảnh không vượt 8 MB.
+- Kiểm tra backend còn kết nối Gemini và tài khoản API còn hạn mức.
+
+### Không gửi được OTP
+
+- Với môi trường phát triển, đặt `SMS_PROVIDER=console`.
+- Mở terminal backend để xem mã OTP.
+- Kiểm tra `OTP_SECRET`, `OTP_TTL_SECONDS` và `OTP_RESEND_SECONDS`.
+- Nếu dùng SMS thật, kiểm tra thông tin eSMS hoặc Twilio.
+
+### Không nhận được thông báo
+
+- Không test push notification hoàn toàn trên web.
+- Kiểm tra quyền thông báo của thiết bị.
+- Kiểm tra Expo project ID và thông tin đăng ký push.
+- Kiểm tra thiết bị đã đăng ký push token trong backend.
+
+### Ứng dụng không mở trên thiết bị
+
+```powershell
+npm start -- --clear
+```
+
+Nếu lỗi cache hoặc dependency:
+
+```powershell
+Remove-Item -Recurse -Force node_modules
+Remove-Item package-lock.json
+npm install
+npm start -- --clear
+```
+
+Chỉ chạy lệnh xóa trên thư mục frontend.
+
+## 14. Kiểm tra trước khi bàn giao
+
+- Backend chạy được tại cổng `3000`.
+- `/api/health` trả về `success: true`.
+- Database đã chạy `schema.sql` hoặc migration mới.
+- Frontend có thể gọi API bằng IP LAN.
+- Đăng nhập OTP/mã nhanh hoạt động.
+- Thêm và sửa thuốc hoạt động.
+- Quét đơn thuốc nhận diện đúng tên và liều dùng.
+- Tổng số lượng hiển thị cùng đơn vị.
+- Ghi chú của bác sĩ chỉ chứa lời dặn/ghi chú thật.
+- Lịch uống và báo cáo được tạo đúng ngày.
+- Thông báo local hoạt động trên thiết bị thật.
+- Tồn kho trừ chính xác khi xác nhận đã uống.
+- Không commit secret trong `.env`, log hoặc mã nguồn.
+
+## 15. Bảo mật
+
+HappyCare xử lý dữ liệu sức khỏe và tài khoản cá nhân. Khi triển khai thật cần bổ sung:
+
+- HTTPS cho API.
+- JWT hoặc cơ chế xác thực/session bảo mật hơn.
+- Khóa và quyền truy cập MySQL hạn chế.
+- Bảo mật file `.env` và khóa Gemini.
+- Giới hạn upload và thời gian lưu ảnh.
+- Xóa dữ liệu cá nhân theo chính sách.
+- Kiểm tra quyền truy cập từng hồ sơ bệnh nhân.
+- Sao lưu database định kỳ.
+- Lưu log mà không ghi mật khẩu hoặc OTP.
+
+## 16. Lệnh hữu ích
+
+### Backend
+
+```powershell
+npm install
+npm run dev
+npm start
+npm run check
+```
+
+### Frontend
+
+```powershell
+npm install
+npm start
+npm run lint
+npx expo start --android
+npx expo start --clear
+```
+
