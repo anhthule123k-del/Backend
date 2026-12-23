@@ -7,6 +7,10 @@ const { xacThucTaiKhoan } = require("../middleware/auth.middleware");
 const {
   guiThongBaoChoNguoiThanCuaHoSo,
 } = require("../services/notification.service");
+const {
+  truTonKhoTrongGiaoDich,
+  baoNguoiThanNeuSapHetThuoc,
+} = require("../services/medicationStock.service");
 
 const router = express.Router();
 
@@ -454,7 +458,7 @@ router.post(
       await connection.beginTransaction();
       const placeholders = reportIds.map(() => "?").join(",");
       const [reports] = await connection.execute(
-        `SELECT bc.ID, bc.THUOC_ID, bc.TRANGTHAI, bc.SOLUONG,
+        `SELECT bc.ID, bc.THUOC_ID, bc.TENTHUOC, bc.TRANGTHAI, bc.SOLUONG,
                 TIMESTAMP(bc.NGAYUONG, bc.GIOUONG) AS GIO_DU_KIEN,
                 dt.TONG_SO_VIEN, dt.NHOM_TON_KHO_ID
          FROM DSBAOCAO bc
@@ -498,6 +502,7 @@ router.post(
         });
       }
 
+      let lowStockWarnings = [];
       if (answer === "Đã uống đúng") {
         const nowVietNam = layGioHienTaiVietNam();
         const coThuocChuaDenGio = reports.some((report) => {
@@ -513,74 +518,20 @@ router.post(
           });
         }
 
-        const stockRequirements = new Map();
-        for (const report of reports) {
-          if (report.THUOC_ID == null || report.TONG_SO_VIEN == null) continue;
-          const groupId = report.NHOM_TON_KHO_ID
-            ? `group:${report.NHOM_TON_KHO_ID}`
-            : `medication:${report.THUOC_ID}`;
-          const requirement = stockRequirements.get(groupId) || {
-            groupId: report.NHOM_TON_KHO_ID,
-            medicationId: Number(report.THUOC_ID),
-            quantity: 0,
-          };
-          requirement.quantity += Number(report.SOLUONG) || 1;
-          stockRequirements.set(groupId, requirement);
+        const stockOutcome = await truTonKhoTrongGiaoDich({
+          connection,
+          thongTinId,
+          reports,
+          allowClamp: false,
+        });
+        if (!stockOutcome.ok) {
+          await connection.rollback();
+          return res.status(stockOutcome.status).json({
+            success: false,
+            message: stockOutcome.message,
+          });
         }
-
-        for (const requirement of stockRequirements.values()) {
-          let stockResult;
-          if (requirement.groupId) {
-            const [stockRows] = await connection.execute(
-              `SELECT TONG_SO_VIEN
-               FROM DANHSACHTHUOC
-               WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?
-               FOR UPDATE`,
-              [thongTinId, requirement.groupId]
-            );
-            const stocks = stockRows.map((row) => Number(row.TONG_SO_VIEN));
-            const allStocksMatch = stocks.every((stock) => stock === stocks[0]);
-            if (
-              !stocks.length ||
-              stocks[0] < requirement.quantity ||
-              !allStocksMatch
-            ) {
-              await connection.rollback();
-              return res.status(409).json({
-                success: false,
-                message: "Số thuốc còn lại không đủ hoặc tồn kho trong đơn chưa đồng bộ. Vui lòng liên hệ người thân.",
-              });
-            }
-            [stockResult] = await connection.execute(
-              `UPDATE DANHSACHTHUOC
-               SET TONG_SO_VIEN = TONG_SO_VIEN - ?
-               WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?
-                 AND TONG_SO_VIEN >= ?`,
-              [requirement.quantity, thongTinId, requirement.groupId, requirement.quantity]
-            );
-            if (Number(stockResult.affectedRows) !== stockRows.length) {
-              await connection.rollback();
-              return res.status(409).json({
-                success: false,
-                message: "Không thể cập nhật tồn kho đồng bộ cho thuốc trong ca.",
-              });
-            }
-          } else {
-            [stockResult] = await connection.execute(
-              `UPDATE DANHSACHTHUOC
-               SET TONG_SO_VIEN = TONG_SO_VIEN - ?
-               WHERE ID = ? AND TONG_SO_VIEN >= ?`,
-              [requirement.quantity, requirement.medicationId, requirement.quantity]
-            );
-          }
-          if (!stockResult.affectedRows) {
-            await connection.rollback();
-            return res.status(409).json({
-              success: false,
-              message: "Số thuốc còn lại không đủ để ghi nhận ca này. Vui lòng liên hệ người thân.",
-            });
-          }
-        }
+        lowStockWarnings = stockOutcome.lowStockWarnings || [];
 
         for (const report of reports) {
           const gioDuKien = parseGioDuKien(report.GIO_DU_KIEN);
@@ -607,6 +558,13 @@ router.post(
             ]
           );
         }
+
+        await connection.execute(
+          `INSERT INTO THOI_QUEN_SINH_HOAT
+           (THONGTIN_ID, NGAY, SU_KIEN, GIO_THUC_TE, BOI_CANH, GHI_CHU)
+           VALUES (?, CURDATE(), 'UONG_THUOC', CURTIME(), 'KHONG_RO', ?)`,
+          [thongTinId, `Xác nhận ca (${reports.length} thuốc)`]
+        );
       } else {
         await connection.execute(
           `UPDATE DSBAOCAO
@@ -617,6 +575,9 @@ router.post(
       }
 
       await connection.commit();
+      if (lowStockWarnings.length) {
+        void baoNguoiThanNeuSapHetThuoc(thongTinId, lowStockWarnings);
+      }
       return res.json({
         success: true,
         message: answer === "Đã uống đúng"
@@ -717,7 +678,7 @@ router.post(
       await connection.beginTransaction();
       const placeholders = reportIds.map(() => "?").join(",");
       const [reports] = await connection.execute(
-        `SELECT bc.ID, bc.THUOC_ID, bc.SOLUONG, bc.TRANGTHAI,
+        `SELECT bc.ID, bc.THUOC_ID, bc.TENTHUOC, bc.SOLUONG, bc.TRANGTHAI,
                 bc.DA_BAO_NGUOITHAN, dt.TONG_SO_VIEN,
                 dt.NHOM_TON_KHO_ID
          FROM DSBAOCAO bc
@@ -740,61 +701,18 @@ router.post(
         });
       }
 
-      const requirements = new Map();
-      for (const report of reports) {
-        if (report.THUOC_ID == null || report.TONG_SO_VIEN == null) continue;
-        const key = report.NHOM_TON_KHO_ID
-          ? `group:${report.NHOM_TON_KHO_ID}`
-          : `medication:${report.THUOC_ID}`;
-        const value = requirements.get(key) || {
-          groupId: report.NHOM_TON_KHO_ID,
-          medicationId: Number(report.THUOC_ID),
-          quantity: 0,
-        };
-        value.quantity += Number(report.SOLUONG) || 1;
-        requirements.set(key, value);
-      }
-      for (const requirement of requirements.values()) {
-        if (requirement.groupId) {
-          const [stockRows] = await connection.execute(
-            `SELECT TONG_SO_VIEN
-             FROM DANHSACHTHUOC
-             WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?
-             FOR UPDATE`,
-            [thongTinId, requirement.groupId]
-          );
-          const stocks = stockRows.map((row) => Number(row.TONG_SO_VIEN));
-          if (!stocks.length || stocks[0] < requirement.quantity ||
-              !stocks.every((stock) => stock === stocks[0])) {
-            await connection.rollback();
-            return res.status(409).json({
-              success: false,
-              message: "Tồn kho không đủ hoặc chưa đồng bộ.",
-            });
-          }
-          const [updated] = await connection.execute(
-            `UPDATE DANHSACHTHUOC
-             SET TONG_SO_VIEN = TONG_SO_VIEN - ?
-             WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?
-               AND TONG_SO_VIEN >= ?`,
-            [requirement.quantity, thongTinId, requirement.groupId, requirement.quantity]
-          );
-          if (updated.affectedRows !== stockRows.length) {
-            await connection.rollback();
-            return res.status(409).json({ success: false, message: "Không thể cập nhật tồn kho." });
-          }
-        } else {
-          const [updated] = await connection.execute(
-            `UPDATE DANHSACHTHUOC
-             SET TONG_SO_VIEN = TONG_SO_VIEN - ?
-             WHERE ID = ? AND TONG_SO_VIEN >= ?`,
-            [requirement.quantity, requirement.medicationId, requirement.quantity]
-          );
-          if (!updated.affectedRows) {
-            await connection.rollback();
-            return res.status(409).json({ success: false, message: "Tồn kho không đủ." });
-          }
-        }
+      const stockOutcome = await truTonKhoTrongGiaoDich({
+        connection,
+        thongTinId,
+        reports,
+        allowClamp: false,
+      });
+      if (!stockOutcome.ok) {
+        await connection.rollback();
+        return res.status(stockOutcome.status).json({
+          success: false,
+          message: stockOutcome.message,
+        });
       }
       await connection.execute(
         `UPDATE DSBAOCAO
@@ -814,6 +732,9 @@ router.post(
         ]
       );
       await connection.commit();
+      if (stockOutcome.lowStockWarnings?.length) {
+        void baoNguoiThanNeuSapHetThuoc(thongTinId, stockOutcome.lowStockWarnings);
+      }
       return res.json({
         success: true,
         message: "Đã ghi nhận người thân xác nhận cho cả ca.",
@@ -899,7 +820,7 @@ router.get(
     const [rows] = await pool.execute(
       `SELECT bc.*, dt.LIEUDUNG
        FROM DSBAOCAO bc
-       LEFT JOIN DANHSACHTHUOC dt ON dt.ID = bc.THUOC_ID
+       INNER JOIN DANHSACHTHUOC dt ON dt.ID = bc.THUOC_ID
        WHERE ${conditions.join(" AND ")}
        ORDER BY bc.NGAYUONG DESC, bc.GIOUONG DESC, bc.ID DESC`,
       params
@@ -908,6 +829,335 @@ router.get(
     return res.json({
       success: true,
       data: rows,
+    });
+  })
+);
+
+// ======================================================
+// KIỂM TRA CHỐNG UỐNG TRÙNG LIỀU
+// GET /api/bao-cao/kiem-tra-trung-lieu
+// ======================================================
+
+async function timLanUongTrungGanNhat({
+  thongTinId,
+  baoCaoId = null,
+  thuocId = null,
+  tenThuoc = null,
+}) {
+  if (baoCaoId) {
+    const [selfRows] = await pool.execute(
+      `SELECT ID, THUOC_ID, TENTHUOC, GIOUONG, TRANGTHAI, THOIGIAN_XACNHAN,
+              TIMESTAMPDIFF(MINUTE, THOIGIAN_XACNHAN, NOW()) AS PHUT_TRUOC
+       FROM DSBAOCAO
+       WHERE ID = ? AND THONGTIN_ID = ?
+       LIMIT 1`,
+      [baoCaoId, thongTinId]
+    );
+    const current = selfRows[0];
+    if (
+      current &&
+      (current.TRANGTHAI === "DA_UONG" || current.TRANGTHAI === "UONG_TRE")
+    ) {
+      return {
+        trungLieu: true,
+        mucDo: "NGUY_HIEM",
+        lyDo: "DA_UONG_CU_NAY",
+        lanUongGanNhat: current,
+        thongDiep: `CẨN THẬN UỐNG TRÙNG LIỀU! Bác đã uống ${current.TENTHUOC} (cử ${String(
+          current.GIOUONG || ""
+        ).slice(0, 5)}) rồi. Tuyệt đối không uống lại!`,
+      };
+    }
+    if (current) {
+      thuocId = thuocId || current.THUOC_ID;
+      tenThuoc = tenThuoc || current.TENTHUOC;
+    }
+  }
+
+  const normalizedName = String(tenThuoc || "").trim().toLowerCase();
+  if (!thuocId && !normalizedName) {
+    return {
+      trungLieu: false,
+      mucDo: "AN_TOAN",
+      lyDo: null,
+      lanUongGanNhat: null,
+      thongDiep: "Chưa ghi nhận uống thuốc này gần đây.",
+    };
+  }
+
+  const conditions = [
+    "THONGTIN_ID = ?",
+    "TRANGTHAI IN ('DA_UONG', 'UONG_TRE')",
+    "THOIGIAN_XACNHAN IS NOT NULL",
+    "THOIGIAN_XACNHAN >= DATE_SUB(NOW(), INTERVAL 180 MINUTE)",
+  ];
+  const params = [thongTinId];
+  if (baoCaoId) {
+    conditions.push("ID <> ?");
+    params.push(baoCaoId);
+  }
+
+  if (thuocId && normalizedName) {
+    conditions.push("(THUOC_ID = ? OR LOWER(TRIM(TENTHUOC)) = ?)");
+    params.push(thuocId, normalizedName);
+  } else if (thuocId) {
+    conditions.push("THUOC_ID = ?");
+    params.push(thuocId);
+  } else {
+    conditions.push("LOWER(TRIM(TENTHUOC)) = ?");
+    params.push(normalizedName);
+  }
+
+  const [recentRows] = await pool.execute(
+    `SELECT ID, THUOC_ID, TENTHUOC, GIOUONG, TRANGTHAI, THOIGIAN_XACNHAN,
+            TIMESTAMPDIFF(MINUTE, THOIGIAN_XACNHAN, NOW()) AS PHUT_TRUOC
+     FROM DSBAOCAO
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY THOIGIAN_XACNHAN DESC
+     LIMIT 1`,
+    params
+  );
+
+  if (recentRows.length) {
+    const recent = recentRows[0];
+    const phutTruoc = Math.max(0, Number(recent.PHUT_TRUOC || 0));
+    return {
+      trungLieu: true,
+      mucDo: "NGUY_HIEM",
+      lyDo: "DA_UONG_TRONG_180_PHUT",
+      lanUongGanNhat: recent,
+      thongDiep: `CẢNH BÁO TRÙNG LIỀU! Bác vừa uống ${recent.TENTHUOC} cách đây ${phutTruoc} phút. Hãy kiểm tra kỹ hoặc hỏi người thân trước khi uống thêm.`,
+    };
+  }
+
+  return {
+    trungLieu: false,
+    mucDo: "AN_TOAN",
+    lyDo: null,
+    lanUongGanNhat: null,
+    thongDiep: "An toàn, chưa ghi nhận uống trùng liều trong 3 giờ qua.",
+  };
+}
+
+router.get(
+  "/kiem-tra-trung-lieu",
+  asyncHandler(async (req, res) => {
+    const accountId = layTaiKhoanId(req);
+    const thongTinId = idHopLe(req.query.thongTinId);
+    const baoCaoId = req.query.baoCaoId ? idHopLe(req.query.baoCaoId) : null;
+    const thuocId = req.query.thuocId ? idHopLe(req.query.thuocId) : null;
+    const tenThuoc = req.query.tenThuoc ? String(req.query.tenThuoc).trim() : null;
+
+    if (!thongTinId || !(await coQuyenTruyCapHoSo(accountId, thongTinId))) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn không có quyền kiểm tra hồ sơ này.",
+      });
+    }
+
+    const result = await timLanUongTrungGanNhat({
+      thongTinId,
+      baoCaoId,
+      thuocId,
+      tenThuoc,
+    });
+
+    return res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+// ======================================================
+// HẬU KIỂM SAU KHI UỐNG THUỐC (ĐÚNG GIỜ & SỐ VIÊN CÒN LẠI)
+// POST /api/bao-cao/hau-kiem
+// ======================================================
+
+router.post(
+  "/hau-kiem",
+  asyncHandler(async (req, res) => {
+    const accountId = layTaiKhoanId(req);
+    const thongTinId = idHopLe(req.body?.thongTinId);
+    const uongDungGio = String(req.body?.uongDungGio || "DUNG_GIO").toUpperCase();
+    const chiTietInput = Array.isArray(req.body?.chiTietKiemTra)
+      ? req.body.chiTietKiemTra
+      : [];
+    const fallbackIds = danhSachIdHopLe(req.body?.baoCaoIds) || [];
+    const singleCount =
+      req.body?.soVienConLaiBenhNhanBao == null ||
+      req.body?.soVienConLaiBenhNhanBao === ""
+        ? null
+        : Number(req.body.soVienConLaiBenhNhanBao);
+
+    if (!thongTinId || !(await coQuyenTruyCapHoSo(accountId, thongTinId))) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn không có quyền cập nhật hậu kiểm cho hồ sơ này.",
+      });
+    }
+
+    if (!["DUNG_GIO", "TRE_MOT_CHUT", "KHONG_NHO"].includes(uongDungGio)) {
+      return res.status(400).json({
+        success: false,
+        message: "Trạng thái uống đúng giờ không hợp lệ.",
+      });
+    }
+
+    const reportIds = chiTietInput.length
+      ? chiTietInput.map((item) => idHopLe(item?.baoCaoId)).filter(Boolean)
+      : fallbackIds;
+
+    if (!reportIds.length || reportIds.length > 50) {
+      return res.status(400).json({
+        success: false,
+        message: "Danh sách lịch uống hậu kiểm không hợp lệ.",
+      });
+    }
+
+    const placeholders = reportIds.map(() => "?").join(",");
+    const [reports] = await pool.execute(
+      `SELECT bc.ID, bc.THUOC_ID, bc.TENTHUOC, bc.GIOUONG, bc.NGAYUONG,
+              bc.THOIGIAN_XACNHAN, bc.TRANGTHAI, bc.CAUTRALOI,
+              dt.TONG_SO_VIEN,
+              TIMESTAMPDIFF(MINUTE, TIMESTAMP(bc.NGAYUONG, bc.GIOUONG), COALESCE(bc.THOIGIAN_XACNHAN, NOW())) AS LECH_PHUT
+       FROM DSBAOCAO bc
+       LEFT JOIN DANHSACHTHUOC dt ON dt.ID = bc.THUOC_ID
+       WHERE bc.THONGTIN_ID = ? AND bc.ID IN (${placeholders})`,
+      [thongTinId, ...reportIds]
+    );
+
+    if (!reports.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Không tìm thấy lịch uống thuốc cần hậu kiểm.",
+      });
+    }
+
+    const countByReportId = new Map();
+    for (const item of chiTietInput) {
+      const bid = idHopLe(item?.baoCaoId);
+      if (!bid) continue;
+      const val =
+        item?.soVienConLaiBenhNhanBao == null ||
+        item?.soVienConLaiBenhNhanBao === ""
+          ? null
+          : Number(item.soVienConLaiBenhNhanBao);
+      countByReportId.set(
+        bid,
+        val != null && Number.isFinite(val) && val >= 0 ? Math.round(val) : null
+      );
+    }
+
+    const ketQuaKiemTra = [];
+    const canhBaoChenhLech = [];
+
+    for (const report of reports) {
+      const benhNhanBao = countByReportId.has(report.ID)
+        ? countByReportId.get(report.ID)
+        : singleCount != null && Number.isFinite(singleCount) && singleCount >= 0
+          ? Math.round(singleCount)
+          : null;
+      const soVienHeThong =
+        report.TONG_SO_VIEN == null ? null : Number(report.TONG_SO_VIEN);
+      const chenhLech =
+        benhNhanBao != null && soVienHeThong != null
+          ? benhNhanBao - soVienHeThong
+          : null;
+      const lechPhut = Number(report.LECH_PHUT || 0);
+      const heThongDungGio = Math.abs(lechPhut) <= 30;
+
+      let existingAnswer = {};
+      if (report.CAUTRALOI) {
+        try {
+          existingAnswer =
+            typeof report.CAUTRALOI === "string"
+              ? JSON.parse(report.CAUTRALOI)
+              : report.CAUTRALOI;
+        } catch {
+          existingAnswer = {};
+        }
+      }
+
+      const hauKiem = {
+        uongDungGio,
+        heThongDungGio,
+        lechPhut,
+        soVienConLaiBenhNhanBao: benhNhanBao,
+        soVienHeThong,
+        chenhLech,
+        thoiGianKiemTra: new Date().toISOString(),
+      };
+
+      await pool.execute(
+        `UPDATE DSBAOCAO
+         SET CAUTRALOI = ?
+         WHERE ID = ? AND THONGTIN_ID = ?`,
+        [
+          JSON.stringify({ ...existingAnswer, hauKiem }),
+          report.ID,
+          thongTinId,
+        ]
+      );
+
+      if (chenhLech !== null && Math.abs(chenhLech) >= 2) {
+        canhBaoChenhLech.push({
+          tenThuoc: report.TENTHUOC,
+          benhNhanBao,
+          soVienHeThong,
+          chenhLech,
+        });
+      }
+
+      ketQuaKiemTra.push({
+        baoCaoId: report.ID,
+        tenThuoc: report.TENTHUOC,
+        ...hauKiem,
+      });
+    }
+
+    if (canhBaoChenhLech.length > 0) {
+      const [ttRows] = await pool.execute(
+        "SELECT HOTEN FROM THONGTIN WHERE ID = ? LIMIT 1",
+        [thongTinId]
+      );
+      const tenBN = ttRows[0]?.HOTEN?.trim() || `Hồ sơ #${thongTinId}`;
+      const nghiTrungLieu = canhBaoChenhLech.some((x) => x.chenhLech <= -2);
+      const moTaChiTiet = canhBaoChenhLech
+        .map(
+          (x) =>
+            `${x.tenThuoc}: bác đếm còn ${x.benhNhanBao} (hệ thống dự kiến ${x.soVienHeThong})`
+        )
+        .join("; ");
+
+      await guiThongBaoChoNguoiThanCuaHoSo({
+        thongTinId,
+        taiKhoanGuiId: accountId,
+        baoCaoId: reports[0].ID,
+        loai: nghiTrungLieu ? "CANH_BAO_TRUNG_LIEU" : "DAU_HIEU_BAT_THUONG",
+        tieuDe: nghiTrungLieu
+          ? `⚠️ Lệch số thuốc (nghi uống dư): ${tenBN}`
+          : `🔍 Cần kiểm tra số thuốc còn lại của ${tenBN}`,
+        noiDung: nghiTrungLieu
+          ? `${tenBN} báo số viên còn lại ít hơn dự kiến (${moTaChiTiet}). Có thể người bệnh vừa uống thêm liều, người thân hãy kiểm tra ngay!`
+          : `Sau khi uống thuốc, ${tenBN} báo số viên còn lại chưa khớp tồn kho (${moTaChiTiet}). Vui lòng kiểm tra lại hộp thuốc.`,
+        mucDo: nghiTrungLieu ? "KHAN_CAP" : "CANH_BAO",
+        pushData: {
+          type: nghiTrungLieu ? "POSSIBLE_DOUBLE_DOSE" : "INVENTORY_MISMATCH",
+          thongTinId,
+        },
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: canhBaoChenhLech.length
+        ? "Đã ghi nhận câu trả lời. Có chênh lệch số viên so với tồn kho nên đã báo người thân kiểm tra giúp bác."
+        : "Đã ghi nhận thông tin hậu kiểm chính xác. Cảm ơn bác!",
+      data: {
+        coChenhLech: canhBaoChenhLech.length > 0,
+        ketQuaKiemTra,
+      },
     });
   })
 );
@@ -1009,22 +1259,30 @@ router.patch(
 
     const [timeRows] = await pool.execute(
       `SELECT
-         ID,
-         TRANGTHAI,
+         bc.ID,
+         bc.THONGTIN_ID,
+         bc.THUOC_ID,
+         bc.TENTHUOC,
+         bc.SOLUONG,
+         bc.TRANGTHAI,
+         bc.THOIGIAN_XACNHAN,
+         dt.TONG_SO_VIEN,
+         dt.NHOM_TON_KHO_ID,
          NOW() AS THOI_GIAN_HIEN_TAI,
 
-         TIMESTAMP(NGAYUONG, GIOUONG) AS THOI_GIAN_DU_KIEN,
+         TIMESTAMP(bc.NGAYUONG, bc.GIOUONG) AS THOI_GIAN_DU_KIEN,
 
-         NOW() < TIMESTAMP(NGAYUONG, GIOUONG)
+         NOW() < DATE_SUB(TIMESTAMP(bc.NGAYUONG, bc.GIOUONG), INTERVAL 30 MINUTE)
            AS CHUA_DEN_GIO,
 
          NOW() > DATE_ADD(
-           TIMESTAMP(NGAYUONG, GIOUONG),
+           TIMESTAMP(bc.NGAYUONG, bc.GIOUONG),
            INTERVAL ? MINUTE
          ) AS UONG_TRE
 
-       FROM DSBAOCAO
-       WHERE ID = ?`,
+       FROM DSBAOCAO bc
+       LEFT JOIN DANHSACHTHUOC dt ON dt.ID = bc.THUOC_ID
+       WHERE bc.ID = ?`,
       [THOI_GIAN_UONG_TRE_PHUT, id]
     );
 
@@ -1040,7 +1298,8 @@ router.patch(
     if (baoCaoHienTai.TRANGTHAI !== "CHUA_UONG") {
       return res.status(409).json({
         success: false,
-        message: "Thuốc này đã được xử lý trước đó.",
+        duplicateWarning: true,
+        message: `Cẩn thận uống trùng liều! Cử thuốc ${baoCaoHienTai.TENTHUOC} đã được xác nhận trước đó rồi.`,
       });
     }
 
@@ -1087,8 +1346,26 @@ router.patch(
     }
 
     // ==================================================
-    // CASE 3: XÁC NHẬN ĐÃ UỐNG
+    // CASE 3: XÁC NHẬN ĐÃ UỐNG (KIỂM TRA TRÙNG LIỀU + TRỪ KHO)
     // ==================================================
+
+    const xacNhanKhongTrung = Boolean(req.body?.xacNhanKhongTrung);
+    if (!xacNhanKhongTrung) {
+      const trungCheck = await timLanUongTrungGanNhat({
+        thongTinId: baoCao.THONGTIN_ID,
+        baoCaoId: id,
+        thuocId: baoCaoHienTai.THUOC_ID,
+        tenThuoc: baoCaoHienTai.TENTHUOC,
+      });
+      if (trungCheck.trungLieu) {
+        return res.status(409).json({
+          success: false,
+          duplicateWarning: true,
+          message: trungCheck.thongDiep,
+          data: trungCheck,
+        });
+      }
+    }
 
     const anh = kiemTraAnhXacNhan(
       req.body?.anhXacNhanUrl
@@ -1106,25 +1383,68 @@ router.patch(
         ? "UONG_TRE"
         : "DA_UONG";
 
-    const [result] = await pool.execute(
-      `UPDATE DSBAOCAO
-       SET TRANGTHAI = ?,
-           THOIGIAN_XACNHAN = NOW(),
-           ANH_XACNHAN_URL = ?
-       WHERE ID = ?
-         AND TRANGTHAI = 'CHUA_UONG'`,
-      [trangThaiTuDong, anh.url, id]
-    );
+    const connection = await pool.getConnection();
+    let lowStockWarnings = [];
+    try {
+      await connection.beginTransaction();
 
-    if (!result.affectedRows) {
-      return res.status(409).json({
-        success: false,
-        message: "Trạng thái thuốc đã được cập nhật trước đó.",
+      const [result] = await connection.execute(
+        `UPDATE DSBAOCAO
+         SET TRANGTHAI = ?,
+             THOIGIAN_XACNHAN = NOW(),
+             ANH_XACNHAN_URL = ?
+         WHERE ID = ?
+           AND TRANGTHAI = 'CHUA_UONG'`,
+        [trangThaiTuDong, anh.url, id]
+      );
+
+      if (!result.affectedRows) {
+        await connection.rollback();
+        return res.status(409).json({
+          success: false,
+          message: "Trạng thái thuốc đã được cập nhật trước đó.",
+        });
+      }
+
+      const stockOutcome = await truTonKhoTrongGiaoDich({
+        connection,
+        thongTinId: baoCao.THONGTIN_ID,
+        reports: [baoCaoHienTai],
+        allowClamp: true,
       });
+      if (!stockOutcome.ok) {
+        await connection.rollback();
+        return res.status(stockOutcome.status).json({
+          success: false,
+          message: stockOutcome.message,
+        });
+      }
+      lowStockWarnings = stockOutcome.lowStockWarnings || [];
+
+      await connection.execute(
+        `INSERT INTO THOI_QUEN_SINH_HOAT
+         (THONGTIN_ID, NGAY, SU_KIEN, GIO_THUC_TE, BOI_CANH, GHI_CHU)
+         VALUES (?, CURDATE(), 'UONG_THUOC', CURTIME(), 'KHONG_RO', ?)`,
+        [baoCao.THONGTIN_ID, `Xác nhận nhanh: ${baoCaoHienTai.TENTHUOC}`]
+      );
+
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    if (lowStockWarnings.length) {
+      void baoNguoiThanNeuSapHetThuoc(baoCao.THONGTIN_ID, lowStockWarnings);
     }
 
     const [rows] = await pool.execute(
-      "SELECT * FROM DSBAOCAO WHERE ID = ?",
+      `SELECT bc.*, dt.TONG_SO_VIEN
+       FROM DSBAOCAO bc
+       LEFT JOIN DANHSACHTHUOC dt ON dt.ID = bc.THUOC_ID
+       WHERE bc.ID = ?`,
       [id]
     );
 

@@ -191,7 +191,9 @@ router.post(
 
     const [sendCountRows] = await pool.execute(
       `
-      SELECT COUNT(*) AS tong
+      SELECT
+        COUNT(*) AS tong,
+        MIN(CREATED_AT) AS lanGuiSomNhat
       FROM OTP_XACTHUC
       WHERE SODIENTHOAI = ?
         AND CREATED_AT >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
@@ -204,10 +206,17 @@ router.post(
     );
 
     if (tongLanGui >= OTP_MAX_SENDS_PER_HOUR) {
+      const lanGuiSomNhat = new Date(sendCountRows[0]?.lanGuiSomNhat);
+      const retryAfter = Number.isNaN(lanGuiSomNhat.getTime())
+        ? 3600
+        : Math.max(1, Math.ceil((lanGuiSomNhat.getTime() + 3600 * 1000 - Date.now()) / 1000));
+
+      res.setHeader('Retry-After', String(retryAfter));
       return res.status(429).json({
         success: false,
         message:
-          'Bạn đã gửi OTP quá nhiều lần. Vui lòng thử lại sau.',
+          `Bạn đã gửi OTP quá nhiều lần. Vui lòng thử lại sau ${retryAfter} giây.`,
+        retryAfter,
       });
     }
 

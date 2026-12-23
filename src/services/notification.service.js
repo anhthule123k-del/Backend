@@ -4,8 +4,9 @@ const { logError } = require("./errorLogger");
 const EXPO_URL = "https://exp.host/--/api/v2/push/send";
 
 async function guiExpoPush(messages) {
-  if (!messages.length) return;
+  if (!messages.length) return true;
 
+  let success = true;
   for (let i = 0; i < messages.length; i += 100) {
     const chunk = messages.slice(i, i + 100);
 
@@ -22,16 +23,30 @@ async function guiExpoPush(messages) {
 
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
+        success = false;
         logError(new Error(`Expo Push HTTP ${response.status}: ${errText}`), null, {
           source: "push",
         });
         console.warn("Expo Push HTTP warning:", response.status, errText);
+        continue;
+      }
+
+      const result = await response.json();
+      const tickets = Array.isArray(result?.data) ? result.data : [];
+      const errors = tickets.filter((ticket) => ticket?.status === "error");
+      if (tickets.length !== chunk.length || errors.length) {
+        success = false;
+        const message = `Expo Push returned ${errors.length} error ticket(s) for ${chunk.length} message(s).`;
+        logError(new Error(message), null, { source: "push" });
+        console.warn(message, errors);
       }
     } catch (error) {
+      success = false;
       logError(error, null, { source: "push" });
       console.warn("Không thể gửi Expo Push (vẫn lưu DB):", error.message);
     }
   }
+  return success;
 }
 
 /**

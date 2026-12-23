@@ -463,6 +463,187 @@ router.get(
 );
 
 // =====================================================
+// 7B. QUẢN LÝ TỒN KHO THUỐC (NGƯỜI THÂN XEM & NẠP KHO)
+// GET /api/thuoc/ton-kho?thongTinId=1
+// PATCH /api/thuoc/:id/ton-kho
+// =====================================================
+
+router.get(
+  '/ton-kho',
+  asyncHandler(async (req, res) => {
+    const accountId = layTaiKhoanId(req);
+    const thongTinId = Number(req.query.thongTinId);
+
+    if (
+      !Number.isSafeInteger(accountId) ||
+      accountId <= 0 ||
+      !Number.isSafeInteger(thongTinId) ||
+      thongTinId <= 0
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cần truyền thongTinId hợp lệ.',
+      });
+    }
+
+    if (!(await coQuyenTruyCapHoSo(accountId, thongTinId))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn không có quyền xem tồn kho hồ sơ này.',
+      });
+    }
+
+    const [rows] = await pool.execute(
+      `SELECT *
+       FROM DANHSACHTHUOC
+       WHERE THONGTIN_ID = ?
+         AND HOATDONG = TRUE
+       ORDER BY TENTHUOC ASC, GIOUONG ASC`,
+      [thongTinId],
+    );
+
+    const grouped = new Map();
+    for (const row of rows) {
+      const key = row.NHOM_TON_KHO_ID
+        ? `group:${row.NHOM_TON_KHO_ID}`
+        : `name:${String(row.TENTHUOC || '').trim().toLowerCase()}`;
+      const existing = grouped.get(key) || {
+        key,
+        thuocDaiDienId: Number(row.ID),
+        nhomTonKhoId: row.NHOM_TON_KHO_ID || null,
+        tenThuoc: row.TENTHUOC,
+        lieuDung: row.LIEUDUNG || '',
+        tongSoVien: row.TONG_SO_VIEN == null ? null : Number(row.TONG_SO_VIEN),
+        tongLieuMoiNgay: 0,
+        soBuoiMoiNgay: 0,
+        cacGioUong: [],
+        anhMauUrl: row.ANH_MAU_URL || null,
+        thuocIds: [],
+      };
+
+      existing.thuocIds.push(Number(row.ID));
+      existing.tongLieuMoiNgay += Number(row.SOLUONG) || 1;
+      existing.soBuoiMoiNgay += 1;
+      const gio = String(row.GIOUONG || '').slice(0, 5);
+      if (gio && !existing.cacGioUong.includes(gio)) {
+        existing.cacGioUong.push(gio);
+      }
+      if (!existing.anhMauUrl && row.ANH_MAU_URL) {
+        existing.anhMauUrl = row.ANH_MAU_URL;
+      }
+      if (existing.tongSoVien == null && row.TONG_SO_VIEN != null) {
+        existing.tongSoVien = Number(row.TONG_SO_VIEN);
+      }
+      grouped.set(key, existing);
+    }
+
+    const items = Array.from(grouped.values()).map((item) => {
+      const soNgayConLai =
+        item.tongSoVien != null && item.tongLieuMoiNgay > 0
+          ? Math.floor(item.tongSoVien / item.tongLieuMoiNgay)
+          : null;
+      let trangThaiKho = 'CHUA_THEO_DOI';
+      if (item.tongSoVien != null) {
+        if (item.tongSoVien === 0) trangThaiKho = 'DA_HET';
+        else if (item.tongSoVien <= 5 || (soNgayConLai !== null && soNgayConLai <= 3)) {
+          trangThaiKho = 'SAP_HET';
+        } else {
+          trangThaiKho = 'DU_DUNG';
+        }
+      }
+      return {
+        ...item,
+        soNgayConLai,
+        trangThaiKho,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        items,
+        tongQuan: {
+          tongLoaiThuoc: items.length,
+          daHet: items.filter((x) => x.trangThaiKho === 'DA_HET').length,
+          sapHet: items.filter((x) => x.trangThaiKho === 'SAP_HET').length,
+          duDung: items.filter((x) => x.trangThaiKho === 'DU_DUNG').length,
+        },
+      },
+    });
+  }),
+);
+
+router.patch(
+  '/:id/ton-kho',
+  asyncHandler(async (req, res) => {
+    const accountId = layTaiKhoanId(req);
+    const id = Number(req.params.id);
+    const mode = String(req.body?.mode || 'SET').toUpperCase();
+    const soVien = Number(req.body?.tongSoVien);
+
+    if (!laNguoiThan(req)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Chỉ người thân mới được cập nhật tồn kho thuốc.',
+      });
+    }
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID thuốc không hợp lệ.',
+      });
+    }
+
+    if (!['SET', 'ADD'].includes(mode) || !Number.isInteger(soVien) || soVien < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Số viên cập nhật phải là số nguyên không âm.',
+      });
+    }
+
+    const thuoc = await layThuocCoQuyen(accountId, id);
+    if (!thuoc) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy thuốc hoặc bạn không có quyền truy cập.',
+      });
+    }
+
+    const currentStock = thuoc.TONG_SO_VIEN == null ? 0 : Number(thuoc.TONG_SO_VIEN);
+    const nextStock = mode === 'ADD' ? currentStock + soVien : soVien;
+
+    if (thuoc.NHOM_TON_KHO_ID) {
+      await pool.execute(
+        `UPDATE DANHSACHTHUOC
+         SET TONG_SO_VIEN = ?
+         WHERE THONGTIN_ID = ?
+           AND NHOM_TON_KHO_ID = ?`,
+        [nextStock, thuoc.THONGTIN_ID, thuoc.NHOM_TON_KHO_ID],
+      );
+    } else {
+      await pool.execute(
+        `UPDATE DANHSACHTHUOC
+         SET TONG_SO_VIEN = ?
+         WHERE ID = ?`,
+        [nextStock, id],
+      );
+    }
+
+    return res.json({
+      success: true,
+      message: mode === 'ADD'
+        ? `Đã nạp thêm ${soVien} đơn vị. Tồn kho hiện tại: ${nextStock}.`
+        : `Đã cập nhật tồn kho thành ${nextStock}.`,
+      data: {
+        id,
+        tongSoVien: nextStock,
+      },
+    });
+  }),
+);
+
+// =====================================================
 // 8. LƯU ẢNH MẪU THUỐC
 // Bệnh nhân và người thân đều được lưu
 // =====================================================
@@ -924,6 +1105,40 @@ router.put(
       );
     }
 
+    const medicationIds = nhomTonKhoId
+      ? (
+          await pool.execute(
+            `SELECT ID
+             FROM DANHSACHTHUOC
+             WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?`,
+            [thongTinId, nhomTonKhoId],
+          )
+        )[0].map((row) => Number(row.ID)).filter(Boolean)
+      : [id];
+
+    if (medicationIds.length) {
+      const placeholders = medicationIds.map(() => '?').join(',');
+      await pool.execute(
+        `UPDATE DSBAOCAO
+         SET TENTHUOC = ?,
+             SOLUONG = ?,
+             MAUTHUOC = ?,
+             GIOUONG = ?
+         WHERE THONGTIN_ID = ?
+           AND THUOC_ID IN (${placeholders})
+           AND NGAYUONG >= CURDATE()
+           AND TRANGTHAI = 'CHUA_UONG'`,
+        [
+          tenThuoc,
+          soLuong,
+          mauThuoc,
+          `${gioUong}:00`,
+          thongTinId,
+          ...medicationIds,
+        ],
+      );
+    }
+
     if (laNguoiThan(req)) {
       const [profileRows] = await pool.execute(
         'SELECT CHU_SO_HUU_ID FROM THONGTIN WHERE ID = ? LIMIT 1',
@@ -991,16 +1206,76 @@ router.delete(
       });
     }
 
-    const [result] = await pool.execute(
-      `DELETE FROM DANHSACHTHUOC
-       WHERE ID = ?`,
-      [id],
-    );
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
 
-    if (!result.affectedRows) {
-      return res.status(404).json({
-        success: false,
-        message: 'Không thể xóa thuốc.',
+      let medicationIds = [id];
+      if (thuoc.NHOM_TON_KHO_ID) {
+        const [groupRows] = await connection.execute(
+          `SELECT ID
+           FROM DANHSACHTHUOC
+           WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?
+           FOR UPDATE`,
+          [thuoc.THONGTIN_ID, thuoc.NHOM_TON_KHO_ID],
+        );
+        medicationIds = groupRows.map((row) => Number(row.ID)).filter(Boolean);
+      }
+
+      if (medicationIds.length) {
+        const placeholders = medicationIds.map(() => '?').join(',');
+        await connection.execute(
+          `DELETE FROM DSBAOCAO
+           WHERE THONGTIN_ID = ? AND THUOC_ID IN (${placeholders})`,
+          [thuoc.THONGTIN_ID, ...medicationIds],
+        );
+      }
+
+      let result;
+      if (thuoc.NHOM_TON_KHO_ID) {
+        [result] = await connection.execute(
+          `DELETE FROM DANHSACHTHUOC
+           WHERE THONGTIN_ID = ? AND NHOM_TON_KHO_ID = ?`,
+          [thuoc.THONGTIN_ID, thuoc.NHOM_TON_KHO_ID],
+        );
+      } else {
+        [result] = await connection.execute(
+          `DELETE FROM DANHSACHTHUOC
+           WHERE ID = ?`,
+          [id],
+        );
+      }
+
+      if (!result.affectedRows) {
+        await connection.rollback();
+        return res.status(404).json({
+          success: false,
+          message: 'Không thể xóa thuốc.',
+        });
+      }
+
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    const [profileRows] = await pool.execute(
+      'SELECT CHU_SO_HUU_ID FROM THONGTIN WHERE ID = ? LIMIT 1',
+      [thuoc.THONGTIN_ID],
+    );
+    if (profileRows[0]?.CHU_SO_HUU_ID) {
+      await guiThongBaoChoTaiKhoan({
+        taiKhoanNhanIds: [Number(profileRows[0].CHU_SO_HUU_ID)],
+        taiKhoanGuiId: accountId,
+        thongTinId: thuoc.THONGTIN_ID,
+        loai: 'CAP_NHAT_THUOC',
+        tieuDe: '💊 Lịch uống thuốc đã thay đổi',
+        noiDung: `Người thân vừa xóa thuốc "${thuoc.TENTHUOC}". Lịch hôm nay đã được đồng bộ.`,
+        mucDo: 'THONG_TIN',
+        pushData: { type: 'MEDICATION_SYNC', thongTinId: thuoc.THONGTIN_ID },
       });
     }
 
